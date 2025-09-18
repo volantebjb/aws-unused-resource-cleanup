@@ -1,0 +1,4 @@
+# ty settings. The Lambda code is in src/, the tests import it from there
+[environment]
+python-version = "3.13"
+extra-paths = ["src"]

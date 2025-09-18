@@ -23,3 +23,14 @@ package = false
 # Every tool in this repo uses its newest version from before 4 September 2025. This line
 # makes uv resolve every package, the indirect ones too, as it was on that day.
 exclude-newer = "2025-09-04T00:00:00Z"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-ra --strict-markers --strict-config --cov --cov-report=term-missing:skip-covered"
+filterwarnings = ["error"]
+xfail_strict = true
+
+[tool.coverage.run]
+branch = true
+source = ["cleanup"]
