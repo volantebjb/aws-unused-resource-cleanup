@@ -41,3 +41,20 @@ def test_keep_tag_value_is_not_case_sensitive() -> None:
     assert common.is_kept({"cleanup:keep": "TRUE"}, settings)
     assert not common.is_kept({"cleanup:keep": "false"}, settings)
     assert not common.is_kept({}, settings)
+
+
+class TestReport:
+    def test_empty_report(self) -> None:
+        text = common.Report("Check", dry_run=True).to_slack_text()
+        assert "DRY RUN" in text
+        assert "Nothing unused found." in text
+
+    def test_long_groups_are_cut(self) -> None:
+        report = common.Report("Check", dry_run=False)
+        for i in range(30):
+            report.add(f"vol-{i}", common.DELETED)
+        text = report.to_slack_text(max_lines_per_action=10)
+        assert "LIVE" in text
+        assert "*deleted*: 30" in text
+        assert "and 20 more" in text
+        assert report.summary() == {"check": "Check", "dry_run": False, "counts": {"deleted": 30}}

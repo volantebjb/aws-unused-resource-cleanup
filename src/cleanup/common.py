@@ -1,12 +1,15 @@
-"""Code shared by all cleanup Lambdas: settings from env vars and tags."""
+"""Code shared by all cleanup Lambdas: settings from env vars, tags, the report."""
 
 from __future__ import annotations
 
+import json
 import logging
 import os
+from collections import Counter
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from typing import Any
 
 LOG = logging.getLogger("cleanup")
 LOG.setLevel(logging.INFO)
@@ -76,3 +79,76 @@ def is_kept(tags: Mapping[str, str], settings: Settings) -> bool:
 
 def utc_now() -> datetime:
     return datetime.now(UTC)
+
+
+DELETED = "deleted"
+WOULD_DELETE = "would delete"
+MARKED = "marked"
+WOULD_MARK = "would mark"
+UNMARKED = "unmarked"
+WOULD_UNMARK = "would unmark"
+WAITING = "waiting"
+KEPT = "kept"
+ERROR = "error"
+
+ACTION_ORDER = (
+    ERROR,
+    DELETED,
+    WOULD_DELETE,
+    MARKED,
+    WOULD_MARK,
+    WAITING,
+    UNMARKED,
+    WOULD_UNMARK,
+    KEPT,
+)
+
+
+@dataclass(frozen=True)
+class Item:
+    """One resource in the report."""
+
+    resource_id: str
+    action: str
+    detail: str = ""
+
+
+@dataclass
+class Report:
+    """The result of one Lambda run. It becomes the Slack message and the return value."""
+
+    check: str
+    dry_run: bool
+    items: list[Item] = field(default_factory=list)
+
+    def add(self, resource_id: str, action: str, detail: str = "") -> None:
+        self.items.append(Item(resource_id, action, detail))
+        LOG.info(
+            json.dumps(
+                {"check": self.check, "resource": resource_id, "action": action, "detail": detail}
+            )
+        )
+
+    def counts(self) -> dict[str, int]:
+        return dict(Counter(item.action for item in self.items))
+
+    def summary(self) -> dict[str, Any]:
+        return {"check": self.check, "dry_run": self.dry_run, "counts": self.counts()}
+
+    def to_slack_text(self, max_lines_per_action: int = 25) -> str:
+        mode = "DRY RUN, nothing changed" if self.dry_run else "LIVE"
+        lines = [f"*{self.check}* ({mode})"]
+        if not self.items:
+            lines.append("Nothing unused found.")
+            return "\n".join(lines)
+        for action in ACTION_ORDER:
+            group = [item for item in self.items if item.action == action]
+            if not group:
+                continue
+            lines.append(f"*{action}*: {len(group)}")
+            for item in group[:max_lines_per_action]:
+                detail = f" ({item.detail})" if item.detail else ""
+                lines.append(f"  • `{item.resource_id}`{detail}")
+            if len(group) > max_lines_per_action:
+                lines.append(f"  … and {len(group) - max_lines_per_action} more (see the logs)")
+        return "\n".join(lines)
