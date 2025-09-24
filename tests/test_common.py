@@ -1,8 +1,16 @@
 from __future__ import annotations
 
-import pytest
+import io
+from typing import Any
 
-from cleanup import common
+import boto3
+import pytest
+from moto import mock_aws
+
+from cleanup import common, slack
+
+# The real function, saved before the autouse fixture replaces it with a fake
+REAL_POST = slack.post
 
 
 class TestSettings:
@@ -58,3 +66,48 @@ class TestReport:
         assert "*deleted*: 30" in text
         assert "and 20 more" in text
         assert report.summary() == {"check": "Check", "dry_run": False, "counts": {"deleted": 30}}
+
+
+class TestSlack:
+    def test_no_parameter_means_no_post(self, slack_posts: list[tuple[str, str]]) -> None:
+        assert slack.send(None, "", "hello") is False
+        assert slack_posts == []
+
+    @mock_aws
+    def test_url_is_read_from_secure_parameter(self, slack_posts: list[tuple[str, str]]) -> None:
+        ssm = boto3.client("ssm")
+        ssm.put_parameter(Name="/hook", Value="https://hooks.slack.test/x", Type="SecureString")
+        assert slack.send(ssm, "/hook", "hello") is True
+        assert slack_posts == [("https://hooks.slack.test/x", "hello")]
+
+    @mock_aws
+    def test_non_https_url_is_refused(self) -> None:
+        ssm = boto3.client("ssm")
+        ssm.put_parameter(Name="/hook", Value="file:///etc/passwd", Type="SecureString")
+        with pytest.raises(ValueError, match="https"):
+            slack.send(ssm, "/hook", "hello")
+
+
+class FakeResponse(io.BytesIO):
+    def __init__(self, status: int) -> None:
+        super().__init__(b"ok")
+        self.status = status
+
+
+def test_real_post_sends_json(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Calls the real post function with urlopen replaced, so nothing leaves the machine."""
+    sent: list[Any] = []
+
+    def fake_urlopen(request: Any, timeout: int) -> FakeResponse:
+        sent.append((request.full_url, request.data, timeout))
+        return FakeResponse(200)
+
+    monkeypatch.setattr(slack.urllib.request, "urlopen", fake_urlopen)
+    REAL_POST("https://hooks.slack.test/x", "hi")
+    assert sent == [("https://hooks.slack.test/x", b'{"text": "hi"}', 10)]
+
+    monkeypatch.setattr(slack.urllib.request, "urlopen", lambda *_, **__: FakeResponse(500))
+    with pytest.raises(RuntimeError, match="500"):
+        REAL_POST("https://hooks.slack.test/x", "hi")
+    with pytest.raises(ValueError, match="https"):
+        REAL_POST("http://hooks.slack.test/x", "hi")
