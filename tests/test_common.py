@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import io
+from datetime import date
 from typing import Any
 
 import boto3
 import pytest
 from moto import mock_aws
 
-from cleanup import common, slack
+from cleanup import common, grace, slack
 
 # The real function, saved before the autouse fixture replaces it with a fake
 REAL_POST = slack.post
@@ -66,6 +67,22 @@ class TestReport:
         assert "*deleted*: 30" in text
         assert "and 20 more" in text
         assert report.summary() == {"check": "Check", "dry_run": False, "counts": {"deleted": 30}}
+
+
+class TestGrace:
+    today = date(2025, 7, 31)
+
+    def test_no_tag_means_mark(self) -> None:
+        assert grace.decide({}, self.today, 7).step == "mark"
+
+    def test_bad_or_future_tag_means_mark_again(self) -> None:
+        assert grace.decide({grace.MARK_TAG: "soon"}, self.today, 7).step == "mark"
+        assert grace.decide({grace.MARK_TAG: "2025-08-14"}, self.today, 7).step == "mark"
+
+    def test_wait_then_delete(self) -> None:
+        waiting = grace.decide({grace.MARK_TAG: "2025-07-28"}, self.today, 7)
+        assert (waiting.step, waiting.days_left) == ("wait", 4)
+        assert grace.decide({grace.MARK_TAG: "2025-07-24"}, self.today, 7).step == "delete"
 
 
 class TestSlack:
