@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
+from datetime import datetime, timedelta
 from typing import Any
 
 import boto3
 import pytest
 from moto import mock_aws
 
-from cleanup import iam_audit
+from cleanup import common, iam_audit
 
 TRUST = json.dumps(
     {
@@ -70,7 +71,7 @@ def test_buckets_from_the_status_tag(iam: Any) -> None:
     policy(iam, "attached-unused", {"terraform_status": "Attached90NotUsed"})
     policy(iam, "odd-value", {"terraform_status": "Something"})
 
-    result = iam_audit.run_audit(iam, [])
+    result = iam_audit.run_audit(iam, [], common.utc_now(), check_last_used=False)
 
     assert names(result, iam_audit.NEEDS_TRIAGE) == ["role/app-untagged"]
     assert names(result, iam_audit.NEVER_USED) == [
@@ -98,10 +99,77 @@ def test_skip_rules(iam: Any) -> None:
     role(iam, "real-one")
 
     exclusions = [excluded, "arn:aws:iam::*:role/break-glass-r*"]
-    result = iam_audit.run_audit(iam, exclusions)
+    result = iam_audit.run_audit(iam, exclusions, common.utc_now(), check_last_used=False)
 
     assert result.skipped == 11
     assert names(result, iam_audit.NEEDS_TRIAGE) == ["role/real-one"]
+
+
+class TestTagDrift:
+    now = datetime(2025, 7, 31, tzinfo=common.UTC)
+    cutoff = now - timedelta(days=90)
+    old = iam_audit.Entity("role", "r", "arn", "/", {}, created=now - timedelta(days=400))
+    new = iam_audit.Entity("role", "r", "arn", "/", {}, created=now - timedelta(days=5))
+
+    def test_tag_says_unused_but_aws_saw_recent_use(self) -> None:
+        reason = iam_audit.drift(self.old, "NotUsed", self.now - timedelta(days=3), self.cutoff)
+        assert reason == "tag says NotUsed, but AWS saw it used on 2025-07-28"
+
+    def test_tag_says_used_but_aws_never_saw_it(self) -> None:
+        reason = iam_audit.drift(self.old, "Used", None, self.cutoff)
+        assert reason == "tag says Used, but AWS last use: never"
+
+    def test_new_role_is_not_drift_yet(self) -> None:
+        assert iam_audit.drift(self.new, "Used", None, self.cutoff) is None
+
+    def test_matching_tags(self) -> None:
+        assert iam_audit.drift(self.old, "Used", self.now, self.cutoff) is None
+        assert (
+            iam_audit.drift(self.old, "OldUsed", self.now - timedelta(days=200), self.cutoff)
+            is None
+        )
+        assert iam_audit.drift(self.old, None, None, self.cutoff) is None
+
+    def test_policy_attachment_count(self) -> None:
+        attached = iam_audit.Entity("policy", "p", "arn", "/", {}, attachment_count=2)
+        loose = iam_audit.Entity("policy", "p", "arn", "/", {}, attachment_count=0)
+        assert "attached 2 time(s)" in str(
+            iam_audit.drift(attached, "NotAttached", None, self.cutoff)
+        )
+        assert iam_audit.drift(loose, "Attached", None, self.cutoff) is not None
+        assert iam_audit.drift(loose, "NotAttached", None, self.cutoff) is None
+
+
+def test_drift_with_real_last_use_from_aws(iam: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    role(iam, "tag-says-unused", {"terraform_status": "NotUsed"})
+    role(iam, "really-unused", {"terraform_status": "NotUsed"})
+    arn = policy(iam, "tag-says-loose", {"terraform_status": "NotAttached"})
+    role(iam, "holder")
+    iam.attach_role_policy(RoleName="holder", PolicyArn=arn)
+
+    now = common.utc_now()
+    recent = {"tag-says-unused": now - timedelta(days=2)}
+    monkeypatch.setattr(iam_audit, "last_used", lambda _iam, entity: recent.get(entity.name))
+
+    result = iam_audit.run_audit(iam, [], now, check_last_used=True)
+
+    assert names(result, iam_audit.TAG_DRIFT) == ["policy/tag-says-loose", "role/tag-says-unused"]
+    assert names(result, iam_audit.NEVER_USED) == ["role/really-unused"]
+    triage = result.findings[iam_audit.NEEDS_TRIAGE]
+    assert [(f.entity.name, f.detail) for f in triage] == [("holder", "AWS last use: never")]
+
+
+def test_last_used_reads_roles_users_and_keys(iam: Any) -> None:
+    role(iam, "r")
+    user(iam, "u")
+    iam.create_access_key(UserName="u")
+    entity_role = iam_audit.Entity("role", "r", "arn", "/", {})
+    entity_user = iam_audit.Entity("user", "u", "arn", "/", {})
+    entity_policy = iam_audit.Entity("policy", "p", "arn", "/", {})
+    # moto never records a use, so all of them are "never"
+    assert iam_audit.last_used(iam, entity_role) is None
+    assert iam_audit.last_used(iam, entity_user) is None
+    assert iam_audit.last_used(iam, entity_policy) is None
 
 
 class TestExclusions:

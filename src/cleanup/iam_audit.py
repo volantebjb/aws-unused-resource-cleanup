@@ -11,6 +11,11 @@ Terraform import scripts write:
   OldUsed, Attached90NotUsed                    90+ days unused
   Used, Attached                                healthy (not in the message)
 
+It also reads the real last use from AWS (role last used, password and
+access key last used, policy attachment count). When the tag and AWS disagree, the entity goes
+to "Tag does not match AWS". Example: the tag says NotUsed, but the role was used last week.
+Deleting that role would break something, so the message says so.
+
 Deletion is done in Terraform: remove the code, review the plan, apply.
 """
 
@@ -20,7 +25,7 @@ import fnmatch
 import json
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from botocore.exceptions import ClientError
@@ -54,8 +59,10 @@ HEALTHY_VALUES = frozenset({"Used", "Attached"})
 NEEDS_TRIAGE = "needs_triage"
 NEVER_USED = "never_used"
 OLD_USED = "old_used"
+TAG_DRIFT = "tag_drift"
 
 BUCKET_TITLES = {
+    TAG_DRIFT: ":warning: *Tag does not match AWS* (fix the tag before you delete anything)",
     NEEDS_TRIAGE: f":red_circle: *Needs triage* (no `{STATUS_TAG}` tag)",
     NEVER_USED: ":zzz: *Never used*",
     OLD_USED: ":clock1: *90+ days unused*",
@@ -192,17 +199,79 @@ def iter_entities(iam: Any) -> Iterator[Entity]:
             )
 
 
-def run_audit(iam: Any, exclusions: list[str]) -> AuditResult:
+def last_used(iam: Any, entity: Entity) -> datetime | None:
+    """When AWS last saw the role or user used. None = never (in the time AWS keeps)."""
+    if entity.kind == "role":
+        role = iam.get_role(RoleName=entity.name)["Role"]
+        return role.get("RoleLastUsed", {}).get("LastUsedDate")
+    if entity.kind == "user":
+        dates: list[datetime] = []
+        user = iam.get_user(UserName=entity.name)["User"]
+        if user.get("PasswordLastUsed"):
+            dates.append(user["PasswordLastUsed"])
+        for page in iam.get_paginator("list_access_keys").paginate(UserName=entity.name):
+            for key in page["AccessKeyMetadata"]:
+                info = iam.get_access_key_last_used(AccessKeyId=key["AccessKeyId"])
+                used = info.get("AccessKeyLastUsed", {}).get("LastUsedDate")
+                if used:
+                    dates.append(used)
+        return max(dates) if dates else None
+    return None
+
+
+def policy_drift(status: str, count: int | None) -> str | None:
+    if count is None:
+        return None
+    if status == "NotAttached" and count > 0:
+        return f"tag says NotAttached, but it is attached {count} time(s)"
+    if status == "Attached" and count == 0:
+        return "tag says Attached, but it is not attached"
+    return None
+
+
+def drift(
+    entity: Entity, status: str | None, used: datetime | None, cutoff: datetime
+) -> str | None:
+    """Explain why the tag does not match AWS, or None when it matches."""
+    if status is None:
+        return None
+    if entity.kind == "policy":
+        return policy_drift(status, entity.attachment_count)
+    used_text = used.date().isoformat() if used else "never"
+    if status in NEVER_USED_VALUES | OLD_USED_VALUES and used and used >= cutoff:
+        return f"tag says {status}, but AWS saw it used on {used_text}"
+    old_enough = entity.created is None or entity.created < cutoff
+    if status in HEALTHY_VALUES and old_enough and (used is None or used < cutoff):
+        return f"tag says {status}, but AWS last use: {used_text}"
+    return None
+
+
+def run_audit(
+    iam: Any,
+    exclusions: list[str],
+    now: datetime,
+    unused_days: int = 90,
+    check_last_used: bool = True,
+) -> AuditResult:
     result = AuditResult()
+    cutoff = now - timedelta(days=unused_days)
     for entity in iter_entities(iam):
         result.total += 1
         if should_skip(entity, exclusions):
             result.skipped += 1
             continue
         status = entity.tags.get(STATUS_TAG)
+        used = last_used(iam, entity) if check_last_used else None
+        reason = drift(entity, status, used, cutoff) if check_last_used else None
+        if reason:
+            result.findings[TAG_DRIFT].append(Finding(entity, status, reason))
+            continue
         bucket = bucket_for(status)
         if bucket is None:
             result.healthy += 1
             continue
-        result.findings[bucket].append(Finding(entity, status, status or ""))
+        detail = status or ""
+        if bucket == NEEDS_TRIAGE and check_last_used and entity.kind != "policy":
+            detail = f"AWS last use: {used.date().isoformat() if used else 'never'}"
+        result.findings[bucket].append(Finding(entity, status, detail))
     return result
