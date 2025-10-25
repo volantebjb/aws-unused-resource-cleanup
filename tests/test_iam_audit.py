@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from collections.abc import Iterator
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import boto3
@@ -193,3 +194,42 @@ class TestExclusions:
         ssm.put_parameter(Name="/ex", Value='{"arn": "x"}', Type="String")
         with pytest.raises(ValueError, match="JSON list"):
             iam_audit.load_exclusions(ssm, "/ex")
+
+
+def test_message_format() -> None:
+    result = iam_audit.AuditResult(healthy=3, skipped=2)
+    for i in range(35):
+        entity = iam_audit.Entity("role", f"r{i:02d}", "arn", "/", {})
+        result.findings[iam_audit.NEVER_USED].append(
+            iam_audit.Finding(entity, "NotUsed", "NotUsed")
+        )
+    now = datetime(2025, 7, 28, tzinfo=common.UTC)
+    text = iam_audit.format_message(result, "123456789012", "dev", now, max_lines_per_bucket=30)
+    assert ":mag: *IAM weekly audit* 2025-07-28" in text
+    assert "Never used*: 35" in text
+    assert "and 5 more" in text
+    assert "Tag does not match AWS" not in text  # the drift section shows only when it has items
+    assert "Needs triage* (no `terraform_status` tag): 0\n  _(none)_" in text
+    assert "Healthy: 3. Skipped (AWS-owned, other tools, exclusion list): 2." in text
+
+
+def test_handler_end_to_end(iam: Any, slack_posts: list[tuple[str, str]]) -> None:
+    role(iam, "app-never", {"terraform_status": "NotUsed"})
+    ssm = boto3.client("ssm")
+    ssm.put_parameter(Name="/hook", Value="https://hooks.slack.test/i", Type="SecureString")
+    env = {"SLACK_WEBHOOK_PARAMETER": "/hook", "ENVIRONMENT": "stg"}
+    context = SimpleNamespace(
+        invoked_function_arn="arn:aws:lambda:us-east-1:123456789012:function:iam-audit"
+    )
+
+    result = iam_audit.handler({}, context, env=env)
+
+    assert result["counts"]["never_used"] == 1
+    url, text = slack_posts[0]
+    assert url == "https://hooks.slack.test/i"
+    assert "Account `123456789012`, environment `stg`" in text
+    assert "`role/app-never`" in text
+
+
+def test_account_from_context_without_arn() -> None:
+    assert iam_audit.account_from_context(None) == "unknown"

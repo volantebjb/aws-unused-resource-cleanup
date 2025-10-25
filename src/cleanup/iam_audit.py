@@ -23,14 +23,17 @@ from __future__ import annotations
 
 import fnmatch
 import json
-from collections.abc import Iterator
+import os
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
+import boto3
+from botocore.config import Config
 from botocore.exceptions import ClientError
 
-from cleanup import common
+from cleanup import common, slack
 
 STATUS_TAG = "terraform_status"
 
@@ -275,3 +278,69 @@ def run_audit(
             detail = f"AWS last use: {used.date().isoformat() if used else 'never'}"
         result.findings[bucket].append(Finding(entity, status, detail))
     return result
+
+
+def format_message(
+    result: AuditResult,
+    account: str,
+    environment: str,
+    now: datetime,
+    max_lines_per_bucket: int = 30,
+) -> str:
+    lines = [
+        f":mag: *IAM weekly audit* {now.date().isoformat()}",
+        f"Account `{account}`, environment `{environment}`. Report only: nothing is deleted.",
+        "",
+    ]
+    for key, title in BUCKET_TITLES.items():
+        items = sorted(result.findings[key], key=lambda f: (f.entity.kind, f.entity.name))
+        if key == TAG_DRIFT and not items:
+            continue
+        lines.append(f"{title}: {len(items)}")
+        if not items:
+            lines.append("  _(none)_")
+        for finding in items[:max_lines_per_bucket]:
+            detail = f" _[{finding.detail}]_" if finding.detail else ""
+            lines.append(f"  • `{finding.entity.kind}/{finding.entity.name}`{detail}")
+        if len(items) > max_lines_per_bucket:
+            lines.append(f"  … and {len(items) - max_lines_per_bucket} more (see the logs)")
+        lines.append("")
+    lines.append(
+        f":white_check_mark: Healthy: {result.healthy}. "
+        f"Skipped (AWS-owned, other tools, exclusion list): {result.skipped}."
+    )
+    return "\n".join(lines)
+
+
+ARN_ACCOUNT_FIELD = 4
+
+
+def account_from_context(context: Any) -> str:
+    arn = getattr(context, "invoked_function_arn", "") or ""
+    parts = arn.split(":")
+    return parts[ARN_ACCOUNT_FIELD] if len(parts) > ARN_ACCOUNT_FIELD else "unknown"
+
+
+def handler(_event: dict[str, Any], context: Any, env: Mapping[str, str] | None = None) -> dict:
+    env = os.environ if env is None else env
+    retry = Config(retries={"max_attempts": 10, "mode": "standard"})
+    iam = boto3.client("iam", config=retry)
+    ssm = boto3.client("ssm")
+    now = common.utc_now()
+    result = run_audit(
+        iam,
+        load_exclusions(ssm, env.get("EXCLUSION_PARAMETER", "")),
+        now,
+        unused_days=common.env_int(env, "UNUSED_DAYS", 90, minimum=1),
+        check_last_used=common.env_bool(env, "CHECK_LAST_USED", True),
+    )
+    for key, findings in result.findings.items():
+        for finding in findings:
+            common.LOG.info(
+                json.dumps({"bucket": key, "arn": finding.entity.arn, "detail": finding.detail})
+            )
+    message = format_message(
+        result, account_from_context(context), env.get("ENVIRONMENT", "unknown"), now
+    )
+    slack.send(ssm, env.get("SLACK_WEBHOOK_PARAMETER", ""), message)
+    return {"check": "IAM weekly audit", "counts": result.counts()}
