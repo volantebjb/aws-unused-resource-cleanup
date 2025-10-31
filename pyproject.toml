@@ -8,22 +8,22 @@ license = "MIT"
 requires-python = ">=3.13,<3.14"
 # The Lambda runtime already has boto3, so the zip ships no dependencies.
 # The pin here is for local tests only.
-dependencies = ["boto3==1.40.23"]
+dependencies = ["boto3==1.40.42"]
 
 [dependency-groups]
 dev = [
-  "moto[ec2,iam,rds,ssm]==5.1.11",
-  "pytest==8.4.1",
-  "pytest-cov==6.2.1",
-  "ruff==0.12.11",
-  "ty==0.0.1a20",
+  "moto[ec2,iam,rds,ssm]==5.1.13",
+  "pytest==8.4.2",
+  "pytest-cov==7.0.0",
+  "ruff==0.13.2",
+  "ty==0.0.1a21",
 ]
 
 [tool.uv]
 package = false
-# Every tool in this repo uses its newest version from before 4 September 2025. This line
-# makes uv resolve every package, the indirect ones too, as it was on that day.
-exclude-newer = "2025-09-04T00:00:00Z"
+# Every tool in this repo uses its newest version from September 2025. This line makes uv
+# resolve every package, the indirect ones too, as it was at the end of September 2025.
+exclude-newer = "2025-10-01T00:00:00Z"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
