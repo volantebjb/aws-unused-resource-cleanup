@@ -1,0 +1,34 @@
+# Every setting of this deploy. Change the values here; there are no input variables
+locals {
+  project_name = "aws-unused-resource-cleanup"
+  environment  = "dev"
+  owner        = "platform-team"
+  aws_region   = "us-east-1"
+
+  runtime            = "python3.13"
+  log_retention_days = 30
+  schedule_timezone  = "UTC"
+
+  # The Slack incoming webhook URL is a secret. Put it in SSM by hand, so it is never in the
+  # Terraform state:
+  #   aws ssm put-parameter --type SecureString --name <this name> --value <webhook URL>
+  # An empty string turns Slack off; the report is then only in the logs.
+  slack_webhook_parameter = "/${local.project_name}/slack-webhook-url"
+
+  # A resource with this tag is never deleted. The IAM policies also deny it
+  keep_tag_key   = "cleanup:keep"
+  keep_tag_value = "true"
+
+  # dry_run = true: the function only reports, and its role has no delete rights at all.
+  # Set it to false for one check after you have read a few dry-run reports.
+  checks = {
+    rds-snapshots = {
+      description = "Deletes manual RDS snapshots older than MIN_AGE_DAYS, keeps the newest per database"
+      handler     = "cleanup.rds_snapshots.handler"
+      dry_run     = true
+      schedule    = "cron(0 3 * * ? *)"
+      timeout     = 300
+      settings    = { MIN_AGE_DAYS = "30", KEEP_LATEST = "1" }
+    }
+  }
+}
