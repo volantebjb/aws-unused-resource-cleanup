@@ -8,6 +8,7 @@ locals {
   account_id = data.aws_caller_identity.current.account_id
 
   rds_prefix = "arn:${local.partition}:rds:${local.region}:${local.account_id}"
+  ec2_prefix = "arn:${local.partition}:ec2:${local.region}:${local.account_id}"
   ssm_prefix = "arn:${local.partition}:ssm:${local.region}:${local.account_id}:parameter"
 
   live = { for name, check in local.checks : name => !check.dry_run }
@@ -42,6 +43,47 @@ locals {
         Condition = local.keep_tag_condition
       },
     ]
+    ebs-volumes = [
+      {
+        Sid      = "MarkVolumes"
+        Effect   = "Allow"
+        Action   = ["ec2:CreateTags", "ec2:DeleteTags"]
+        Resource = "${local.ec2_prefix}:volume/*"
+        Condition = {
+          "ForAllValues:StringEquals" = {
+            "aws:TagKeys" = ["cleanup:unused-since", "cleanup:snapshot-id"]
+          }
+        }
+      },
+      {
+        Sid      = "SnapshotBeforeDelete"
+        Effect   = "Allow"
+        Action   = "ec2:CreateSnapshot"
+        Resource = ["${local.ec2_prefix}:volume/*", "arn:${local.partition}:ec2:${local.region}::snapshot/*"]
+      },
+      {
+        Sid      = "TagNewSnapshots"
+        Effect   = "Allow"
+        Action   = "ec2:CreateTags"
+        Resource = "arn:${local.partition}:ec2:${local.region}::snapshot/*"
+        Condition = {
+          StringEquals = { "ec2:CreateAction" = "CreateSnapshot" }
+        }
+      },
+      {
+        Sid      = "DeleteVolumes"
+        Effect   = "Allow"
+        Action   = "ec2:DeleteVolume"
+        Resource = "${local.ec2_prefix}:volume/*"
+      },
+      {
+        Sid       = "NeverDeleteKeptVolumes"
+        Effect    = "Deny"
+        Action    = "ec2:DeleteVolume"
+        Resource  = "${local.ec2_prefix}:volume/*"
+        Condition = local.keep_tag_condition
+      },
+    ]
   }
 
   statements = {
@@ -60,6 +102,20 @@ locals {
         },
       ],
       [for statement in local.live_statements["rds-snapshots"] : statement if local.live["rds-snapshots"]],
+      local.read_slack_url,
+    )
+
+    ebs-volumes = concat(
+      [
+        {
+          # DescribeVolumes and DescribeSnapshots have no resource type, so they need "*"
+          Sid      = "ListVolumesAndSnapshots"
+          Effect   = "Allow"
+          Action   = ["ec2:DescribeVolumes", "ec2:DescribeSnapshots"]
+          Resource = "*"
+        },
+      ],
+      [for statement in local.live_statements["ebs-volumes"] : statement if local.live["ebs-volumes"]],
       local.read_slack_url,
     )
   }

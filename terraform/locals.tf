@@ -30,5 +30,13 @@ locals {
       timeout     = 300
       settings    = { MIN_AGE_DAYS = "30", KEEP_LATEST = "1" }
     }
+    ebs-volumes = {
+      description = "Deletes EBS volumes unattached for GRACE_DAYS, after a snapshot"
+      handler     = "cleanup.ebs_volumes.handler"
+      dry_run     = true
+      schedule    = "cron(15 3 * * ? *)"
+      timeout     = 300
+      settings    = { GRACE_DAYS = "7", SNAPSHOT_BEFORE_DELETE = "true" }
+    }
   }
 }
