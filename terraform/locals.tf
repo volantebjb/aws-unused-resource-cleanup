@@ -38,5 +38,13 @@ locals {
       timeout     = 300
       settings    = { GRACE_DAYS = "7", SNAPSHOT_BEFORE_DELETE = "true" }
     }
+    elastic-ips = {
+      description = "Releases Elastic IPs unassociated for GRACE_DAYS"
+      handler     = "cleanup.elastic_ips.handler"
+      dry_run     = true
+      schedule    = "cron(30 3 * * ? *)"
+      timeout     = 120
+      settings    = { GRACE_DAYS = "7" }
+    }
   }
 }

@@ -84,6 +84,30 @@ locals {
         Condition = local.keep_tag_condition
       },
     ]
+    elastic-ips = [
+      {
+        Sid      = "MarkAddresses"
+        Effect   = "Allow"
+        Action   = ["ec2:CreateTags", "ec2:DeleteTags"]
+        Resource = "${local.ec2_prefix}:elastic-ip/*"
+        Condition = {
+          "ForAllValues:StringEquals" = { "aws:TagKeys" = ["cleanup:unused-since"] }
+        }
+      },
+      {
+        Sid      = "ReleaseAddresses"
+        Effect   = "Allow"
+        Action   = "ec2:ReleaseAddress"
+        Resource = "${local.ec2_prefix}:elastic-ip/*"
+      },
+      {
+        Sid       = "NeverReleaseKeptAddresses"
+        Effect    = "Deny"
+        Action    = "ec2:ReleaseAddress"
+        Resource  = "${local.ec2_prefix}:elastic-ip/*"
+        Condition = local.keep_tag_condition
+      },
+    ]
   }
 
   statements = {
@@ -116,6 +140,20 @@ locals {
         },
       ],
       [for statement in local.live_statements["ebs-volumes"] : statement if local.live["ebs-volumes"]],
+      local.read_slack_url,
+    )
+
+    elastic-ips = concat(
+      [
+        {
+          # DescribeAddresses has no resource type, so it needs "*"
+          Sid      = "ListAddresses"
+          Effect   = "Allow"
+          Action   = "ec2:DescribeAddresses"
+          Resource = "*"
+        },
+      ],
+      [for statement in local.live_statements["elastic-ips"] : statement if local.live["elastic-ips"]],
       local.read_slack_url,
     )
   }
