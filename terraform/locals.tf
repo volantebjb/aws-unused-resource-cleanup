@@ -46,5 +46,25 @@ locals {
       timeout     = 120
       settings    = { GRACE_DAYS = "7" }
     }
+    iam-audit = {
+      description = "Weekly report of unused IAM roles, users and policies; never deletes"
+      handler     = "cleanup.iam_audit.handler"
+      # The audit never deletes, so dry run means nothing for it
+      dry_run  = true
+      schedule = "cron(0 9 ? * MON *)"
+      timeout  = 600
+      settings = {
+        UNUSED_DAYS         = "90"
+        CHECK_LAST_USED     = "true"
+        ENVIRONMENT         = local.environment
+        EXCLUSION_PARAMETER = local.iam_audit_exclusion_parameter
+      }
+    }
   }
+
+  # IAM entities the audit must not report. `*` works in an ARN
+  iam_audit_exclusion_parameter = "/${local.project_name}/iam-audit-exclusions"
+  iam_audit_exclusions = [
+    # { arn = "arn:aws:iam::*:role/break-glass-*", reason = "emergency access, used rarely on purpose" },
+  ]
 }

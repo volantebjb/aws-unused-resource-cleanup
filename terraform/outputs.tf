@@ -8,3 +8,8 @@ output "functions" {
     }
   }
 }
+
+output "iam_audit_exclusion_parameter" {
+  description = "SSM parameter with the IAM audit exclusion list."
+  value       = aws_ssm_parameter.iam_audit_exclusions.name
+}

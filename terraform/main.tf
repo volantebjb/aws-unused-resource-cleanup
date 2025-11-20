@@ -11,6 +11,13 @@ data "archive_file" "code" {
   excludes    = ["**/__pycache__/**", "**/*.pyc"]
 }
 
+resource "aws_ssm_parameter" "iam_audit_exclusions" {
+  name        = local.iam_audit_exclusion_parameter
+  description = "IAM audit exclusion list: a JSON list of {arn, reason}"
+  type        = "String"
+  value       = jsonencode(local.iam_audit_exclusions)
+}
+
 module "check" {
   source   = "./modules/scheduled-lambda"
   for_each = local.checks

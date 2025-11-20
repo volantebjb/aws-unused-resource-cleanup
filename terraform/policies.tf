@@ -9,6 +9,7 @@ locals {
 
   rds_prefix = "arn:${local.partition}:rds:${local.region}:${local.account_id}"
   ec2_prefix = "arn:${local.partition}:ec2:${local.region}:${local.account_id}"
+  iam_prefix = "arn:${local.partition}:iam::${local.account_id}"
   ssm_prefix = "arn:${local.partition}:ssm:${local.region}:${local.account_id}:parameter"
 
   live = { for name, check in local.checks : name => !check.dry_run }
@@ -154,6 +155,43 @@ locals {
         },
       ],
       [for statement in local.live_statements["elastic-ips"] : statement if local.live["elastic-ips"]],
+      local.read_slack_url,
+    )
+
+    iam-audit = concat(
+      [
+        {
+          # The IAM list calls have no resource type, so they need "*". They only read
+          Sid      = "ListIamEntities"
+          Effect   = "Allow"
+          Action   = ["iam:ListRoles", "iam:ListUsers", "iam:ListPolicies"]
+          Resource = "*"
+        },
+        {
+          Sid    = "ReadIamTagsAndLastUse"
+          Effect = "Allow"
+          Action = [
+            "iam:ListRoleTags",
+            "iam:GetRole",
+            "iam:ListUserTags",
+            "iam:GetUser",
+            "iam:ListAccessKeys",
+            "iam:GetAccessKeyLastUsed",
+            "iam:ListPolicyTags",
+          ]
+          Resource = [
+            "${local.iam_prefix}:role/*",
+            "${local.iam_prefix}:user/*",
+            "${local.iam_prefix}:policy/*",
+          ]
+        },
+        {
+          Sid      = "ReadExclusionList"
+          Effect   = "Allow"
+          Action   = "ssm:GetParameter"
+          Resource = aws_ssm_parameter.iam_audit_exclusions.arn
+        },
+      ],
       local.read_slack_url,
     )
   }
