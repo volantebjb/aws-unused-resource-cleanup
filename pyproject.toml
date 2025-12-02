@@ -12,6 +12,7 @@ dependencies = ["boto3==1.40.42"]
 
 [dependency-groups]
 dev = [
+  "lefthook==1.13.6",
   "moto[ec2,iam,rds,ssm]==5.1.13",
   "pytest==8.4.2",
   "pytest-cov==7.0.0",

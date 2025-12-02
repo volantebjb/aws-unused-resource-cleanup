@@ -1,0 +1,41 @@
+# There is no CI: these hooks and scripts/check-all.sh are the only checks, so do not skip them
+
+# The git hooks start lefthook from uv.lock, not from another copy on the PATH
+lefthook: uv run --frozen lefthook
+
+pre-commit:
+  parallel: true
+  jobs:
+    - name: secrets
+      run: .tools/bin/gitleaks git --staged --redact --no-banner
+    - name: shellcheck
+      glob: "*.sh"
+      run: uv run shellcheck {staged_files}
+    - name: ruff
+      glob: "*.py"
+      run: uv run ruff check {staged_files}
+    - name: ruff format
+      glob: "*.py"
+      run: uv run ruff format --check {staged_files}
+    # ty checks the whole repo: a type error can come from a file that was not staged
+    - name: ty
+      glob: "*.py"
+      run: uv run ty check
+    - name: terraform fmt
+      glob: "*.tf"
+      run: terraform -chdir=terraform fmt -check -recursive
+    - name: tflint
+      glob: "*.tf"
+      run: scripts/tflint.sh
+
+commit-msg:
+  jobs:
+    - name: message
+      run: |
+        head -n 1 {1} | grep -qE '^(feat|fix|docs|build|chore|test|refactor)(\([a-z-]+\))?: .+'
+      fail_text: Start the message with feat, fix, docs, build, chore, test or refactor, then a colon and a space
+
+pre-push:
+  jobs:
+    - name: check-all
+      run: scripts/check-all.sh
